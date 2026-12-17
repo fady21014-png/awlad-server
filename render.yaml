@@ -1,3 +1,4 @@
+
 services:
   - type: web
     name: awlad-alkanisa
@@ -10,9 +11,5 @@ services:
         sync: false
       - key: SECRET_KEY
         generateValue: true
-      - key: DATA_DIR
-        value: /var/data
-    disk:
-      name: data
-      mountPath: /var/data
-      sizeGB: 1
+      - key: DATABASE_URL
+        sync: false
