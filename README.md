@@ -3,30 +3,43 @@
 سيرفر صغير فيه:
 - استقبال تسجيل الأعضاء من التطبيق (API)
 - لوحة أدمن في المتصفح: تشوف الأعضاء، تبحث، تصدّر Excel، وتبعت رسالة للجميع
-- قاعدة بيانات SQLite (ملف واحد) + صور الأعضاء
+- بيشتغل على قاعدة بيانات دائمة (Supabase / Postgres) أو SQLite محليًا
 
-## تشغيله على جهازك للتجربة
+## 1) قاعدة البيانات (Supabase — مجانية)
+1. اعمل حساب على supabase.com واختار **New project**.
+2. اسم المشروع أي حاجة، وحدد **Database Password** واحفظها.
+3. استنى دقيقتين لحد ما المشروع يجهز.
+4. من المشروع: **Connect** → اختار **Session pooler** → انسخ الرابط (URI).
+   - مهم: استخدم Session pooler مش Direct connection، لأن الاتصال المباشر بيشتغل على IPv6 بس.
+5. بدّل `[YOUR-PASSWORD]` في الرابط بكلمة السر اللي حفظتها.
+
+الرابط هيبقى شكله كده:
+```
+postgresql://postgres.xxxx:كلمة-السر@aws-0-eu-central-1.pooler.supabase.com:5432/postgres
+```
+
+السيرفر بيعمل الجداول لوحده أول مرة بيشتغل، مش محتاج تعمل أي SQL.
+
+## 2) النشر على Render (مجاني)
+1. ارفع ملفات المجلد ده في مستودع على GitHub.
+2. render.com → **New → Blueprint** → اختار المستودع → **Apply**.
+3. في إعدادات الخدمة → **Environment**، ضيف:
+   - `ADMIN_PASSWORD` = كلمة سر قوية للوحة الأدمن
+   - `DATABASE_URL` = رابط Supabase من الخطوة اللي فوق
+4. بعد النشر هتاخد لينك زي `https://اسم-الخدمة.onrender.com`.
+5. حط اللينك ده في التطبيق: الإعدادات → عنوان السيرفر → اختبار → حفظ.
+
+ملاحظة: الخطة المجانية في Render بتنام بعد خمول، فأول طلب بعد فترة سكون بياخد كام ثانية. البيانات نفسها محفوظة في Supabase ومش بتتأثر.
+
+## 3) تشغيل محلي للتجربة
 ```
 pip install -r requirements.txt
 ADMIN_PASSWORD=كلمتك python3 app.py
 ```
-افتح: http://localhost:8000/admin
-
-## النشر على Render (مجاني)
-1. اعمل حساب على github.com وارفع مجلد `server` كله في مستودع (repository).
-2. اعمل حساب على render.com واختار **New → Blueprint**، واربط المستودع.
-3. Render هيقرا `render.yaml` ويظبط كل حاجة لوحده.
-4. في إعدادات الخدمة، حدّد متغير `ADMIN_PASSWORD` بكلمة سر قوية.
-5. بعد النشر هتاخد لينك زي `https://اسم-الخدمة.onrender.com` — ده اللي تحطه في التطبيق في الإعدادات.
-
-ملاحظة: الخطة المجانية في Render بتنام بعد فترة خمول، فأول طلب بياخد كام ثانية يصحى. لو ده مزعج، خطة بـ7 دولار بتخليه صاحي على طول.
-
-## النشر على سيرفر VPS
+أو على قاعدة البيانات الحقيقية:
 ```
-pip3 install -r requirements.txt
-ADMIN_PASSWORD=كلمتك SECRET_KEY=سلسلة-عشوائية DATA_DIR=/var/lib/awlad gunicorn app:app --bind 0.0.0.0:8000
+DATABASE_URL="postgresql://..." ADMIN_PASSWORD=كلمتك python3 app.py
 ```
-وحط nginx قدامه لو عايز HTTPS.
 
 ## واجهات الـ API
 - `GET /health` — للتأكد إن السيرفر شغال
