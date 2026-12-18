@@ -539,6 +539,37 @@ def api_admin_broadcast():
     return jsonify({"ok": True})
 
 
+@app.post("/api/admin/update/<int:member_id>")
+def api_admin_update(member_id):
+    if not admin_pass_ok():
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    data = request.get_json(silent=True) or {}
+    values = {f: (data.get(f) or "").strip() for f in FIELDS}
+    if not values["name"]:
+        return jsonify({"ok": False, "error": "الاسم مطلوب"}), 400
+    photo = clean_photo(data.get("photo"))
+    sets = ",".join("%s=?" % f for f in FIELDS)
+    params = [values[f] for f in FIELDS]
+    if photo:
+        sets += ",photo=?"
+        params.append(photo)
+    conn = db()
+    conn.run("UPDATE members SET " + sets + ",updated_at=CURRENT_TIMESTAMP WHERE id=?",
+             params + [member_id])
+    conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/admin/delete/<int:member_id>")
+def api_admin_delete(member_id):
+    if not admin_pass_ok():
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    conn = db()
+    conn.run("DELETE FROM members WHERE id=?", (member_id,))
+    conn.commit()
+    return jsonify({"ok": True})
+
+
 @app.get("/api/admin/export")
 def api_admin_export():
     if not admin_pass_ok():
