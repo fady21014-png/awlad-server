@@ -147,6 +147,16 @@ def init_db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """ % pk)
+    conn.run("""
+        CREATE TABLE IF NOT EXISTS thread (
+            id %s,
+            member_id INTEGER,
+            sender TEXT DEFAULT 'member',
+            body TEXT DEFAULT '',
+            read_by_admin INTEGER DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """ % pk)
     conn.commit()
     conn.close()
 
@@ -556,6 +566,114 @@ def api_admin_update(member_id):
     conn = db()
     conn.run("UPDATE members SET " + sets + ",updated_at=CURRENT_TIMESTAMP WHERE id=?",
              params + [member_id])
+    conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/contact")
+def api_contact_send():
+    member = member_from_token()
+    if member is None:
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    data = request.get_json(silent=True) or {}
+    body = (data.get("body") or "").strip()[:2000]
+    if not body:
+        return jsonify({"ok": False, "error": "اكتب رسالتك الأول"}), 400
+    conn = db()
+    conn.run("INSERT INTO thread (member_id, sender, body) VALUES (?, 'member', ?)", (member["id"], body))
+    conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.get("/api/contact")
+def api_contact_list():
+    member = member_from_token()
+    if member is None:
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    rows = db().all("SELECT id, sender, body, created_at FROM thread WHERE member_id=? ORDER BY id ASC LIMIT 200", (member["id"],))
+    for r in rows:
+        r["created_at"] = fmt(r.get("created_at"))
+    return jsonify({"ok": True, "messages": rows})
+
+
+@app.get("/api/admin/threads")
+def api_admin_threads():
+    if not admin_pass_ok():
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    conn = db()
+    rows = conn.all("""
+        SELECT t.member_id AS member_id, COALESCE(m.name, '') AS name, MAX(t.id) AS last_id
+        FROM thread t LEFT JOIN members m ON m.id = t.member_id
+        GROUP BY t.member_id, m.name
+        ORDER BY last_id DESC LIMIT 100
+    """)
+    out = []
+    for r in rows:
+        last = conn.one("SELECT body, created_at FROM thread WHERE id=?", (r["last_id"],)) or {}
+        unread = conn.one("SELECT COUNT(*) AS c FROM thread WHERE member_id=? AND sender='member' AND read_by_admin=0", (r["member_id"],)) or {}
+        out.append({
+            "member_id": r["member_id"],
+            "name": r["name"] or ("عضو " + str(r["member_id"])),
+            "last": (last.get("body") or "")[:80],
+            "created_at": fmt(last.get("created_at")),
+            "unread": unread.get("c", 0),
+        })
+    return jsonify({"ok": True, "threads": out})
+
+
+@app.get("/api/admin/thread/<int:member_id>")
+def api_admin_thread(member_id):
+    if not admin_pass_ok():
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    conn = db()
+    rows = conn.all("SELECT id, sender, body, created_at FROM thread WHERE member_id=? ORDER BY id ASC LIMIT 300", (member_id,))
+    for r in rows:
+        r["created_at"] = fmt(r.get("created_at"))
+    conn.run("UPDATE thread SET read_by_admin=1 WHERE member_id=? AND sender='member'", (member_id,))
+    conn.commit()
+    return jsonify({"ok": True, "messages": rows})
+
+
+@app.post("/api/admin/thread/<int:member_id>")
+def api_admin_thread_reply(member_id):
+    if not admin_pass_ok():
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    data = request.get_json(silent=True) or {}
+    body = (data.get("body") or "").strip()[:2000]
+    if not body:
+        return jsonify({"ok": False, "error": "اكتب الرد الأول"}), 400
+    conn = db()
+    conn.run("INSERT INTO thread (member_id, sender, body) VALUES (?, 'admin', ?)", (member_id, body))
+    conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/admin/thread-delete/<int:message_id>")
+def api_admin_thread_delete(message_id):
+    if not admin_pass_ok():
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    conn = db()
+    conn.run("DELETE FROM thread WHERE id=?", (message_id,))
+    conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.get("/api/admin/messages")
+def api_admin_messages():
+    if not admin_pass_ok():
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    rows = db().all("SELECT id,title,body,created_at FROM messages ORDER BY id DESC LIMIT 300")
+    for r in rows:
+        r["created_at"] = fmt(r.get("created_at"))
+    return jsonify({"ok": True, "messages": rows})
+
+
+@app.post("/api/admin/message-delete/<int:message_id>")
+def api_admin_message_delete(message_id):
+    if not admin_pass_ok():
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    conn = db()
+    conn.run("DELETE FROM messages WHERE id=?", (message_id,))
     conn.commit()
     return jsonify({"ok": True})
 
