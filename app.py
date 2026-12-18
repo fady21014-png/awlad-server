@@ -469,6 +469,94 @@ def admin_export():
                      as_attachment=True, download_name="members.csv")
 
 
+# ------------------------------------------------------------------ admin API (for the app)
+def admin_pass_ok():
+    given = request.headers.get("X-Admin-Pass", "")
+    if not ADMIN_PASSWORD or not given:
+        return False
+    return hmac.compare_digest(given, ADMIN_PASSWORD)
+
+
+@app.post("/api/admin/login")
+def api_admin_login():
+    data = request.get_json(silent=True) or {}
+    given = (data.get("password") or "").strip()
+    if not ADMIN_PASSWORD:
+        return jsonify({"ok": False, "error": "مفيش باسورد متسجل على السيرفر"}), 500
+    if not hmac.compare_digest(given, ADMIN_PASSWORD):
+        return jsonify({"ok": False, "error": "الباسورد غلط"}), 401
+    return jsonify({"ok": True})
+
+
+@app.get("/api/admin/members")
+def api_admin_members():
+    if not admin_pass_ok():
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    q = (request.args.get("q") or "").strip()
+    conn = db()
+    if q:
+        like = "%" + q + "%"
+        members = conn.all(
+            "SELECT * FROM members WHERE name LIKE ? OR phone LIKE ? OR whatsapp LIKE ?"
+            " OR church LIKE ? OR company LIKE ? ORDER BY name",
+            (like,) * 5,
+        )
+    else:
+        members = conn.all("SELECT * FROM members ORDER BY name")
+    for m in members:
+        m["created_at"] = fmt(m.get("created_at"))
+        m["has_photo"] = bool(m.get("photo"))
+        m.pop("photo", None)
+        m.pop("token", None)
+        m.pop("device_id", None)
+    return jsonify({"ok": True, "members": members, "total": len(members)})
+
+
+@app.get("/api/admin/photo/<int:member_id>")
+def api_admin_photo(member_id):
+    if not admin_pass_ok():
+        return "", 401
+    row = db().one("SELECT photo FROM members WHERE id=?", (member_id,))
+    if not row or not row["photo"]:
+        return "", 404
+    header, b64 = row["photo"].split(",", 1)
+    mime = header.split(";")[0].replace("data:", "") or "image/jpeg"
+    return send_file(io.BytesIO(base64.b64decode(b64)), mimetype=mime)
+
+
+@app.post("/api/admin/broadcast")
+def api_admin_broadcast():
+    if not admin_pass_ok():
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    data = request.get_json(silent=True) or {}
+    title = (data.get("title") or "").strip()
+    body = (data.get("body") or "").strip()
+    if not (title or body):
+        return jsonify({"ok": False, "error": "اكتب عنوان أو رسالة"}), 400
+    conn = db()
+    conn.insert("messages", {"title": title, "body": body})
+    conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.get("/api/admin/export")
+def api_admin_export():
+    if not admin_pass_ok():
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    rows = db().all("SELECT * FROM members ORDER BY name")
+    cols = FIELDS + ["created_at"]
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["الاسم", "الهاتف", "واتساب", "الشركة", "الوظيفة", "محل الإقامة",
+                "المحافظة", "المدينة", "القرية", "الكنيسة", "أب الاعتراف",
+                "هاتف أب الاعتراف", "ملاحظات", "تاريخ التسجيل"])
+    for r in rows:
+        w.writerow([fmt(r[c]) if c == "created_at" else r[c] for c in cols])
+    data = buf.getvalue().encode("utf-8-sig")
+    return send_file(io.BytesIO(data), mimetype="text/csv",
+                     as_attachment=True, download_name="members.csv")
+
+
 @app.get("/")
 def index():
     return redirect("/admin")
