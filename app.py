@@ -157,6 +157,16 @@ def init_db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """ % pk)
+    try:
+        if conn.is_pg:
+            cols = [r["column_name"] for r in conn.all("SELECT column_name FROM information_schema.columns WHERE table_name='messages'")]
+        else:
+            cols = [r["name"] for r in conn.all("PRAGMA table_info(messages)")]
+        if "photo" not in cols:
+            conn.run("ALTER TABLE messages ADD COLUMN photo TEXT DEFAULT ''")
+            conn.commit()
+    except Exception:
+        pass
     conn.commit()
     conn.close()
 
@@ -275,7 +285,7 @@ def api_messages():
     except ValueError:
         since_id = 0
     rows = db().all(
-        "SELECT id,title,body,created_at FROM messages WHERE id>? ORDER BY id DESC LIMIT 100",
+        "SELECT id,title,body,created_at, CASE WHEN photo IS NULL OR photo='' THEN 0 ELSE 1 END AS has_photo FROM messages WHERE id>? ORDER BY id DESC LIMIT 100",
         (since_id,),
     )
     for r in rows:
@@ -534,6 +544,18 @@ def api_admin_photo(member_id):
     return send_file(io.BytesIO(base64.b64decode(b64)), mimetype=mime)
 
 
+@app.get("/api/message-photo/<int:message_id>")
+def api_message_photo(message_id):
+    if member_from_token() is None and not admin_pass_ok():
+        return "", 401
+    row = db().one("SELECT photo FROM messages WHERE id=?", (message_id,))
+    if not row or not row["photo"]:
+        return "", 404
+    header, b64 = row["photo"].split(",", 1)
+    mime = header.split(";")[0].replace("data:", "") or "image/jpeg"
+    return send_file(io.BytesIO(base64.b64decode(b64)), mimetype=mime)
+
+
 @app.post("/api/admin/broadcast")
 def api_admin_broadcast():
     if not admin_pass_ok():
@@ -544,7 +566,7 @@ def api_admin_broadcast():
     if not (title or body):
         return jsonify({"ok": False, "error": "اكتب عنوان أو رسالة"}), 400
     conn = db()
-    conn.insert("messages", {"title": title, "body": body})
+    conn.insert("messages", {"title": title, "body": body, "photo": clean_photo(data.get("photo"))})
     conn.commit()
     return jsonify({"ok": True})
 
@@ -664,7 +686,7 @@ def api_admin_thread_delete(message_id):
 def api_admin_messages():
     if not admin_pass_ok():
         return jsonify({"ok": False, "error": "unauthorized"}), 401
-    rows = db().all("SELECT id,title,body,created_at FROM messages ORDER BY id DESC LIMIT 300")
+    rows = db().all("SELECT id,title,body,created_at, CASE WHEN photo IS NULL OR photo='' THEN 0 ELSE 1 END AS has_photo FROM messages ORDER BY id DESC LIMIT 300")
     for r in rows:
         r["created_at"] = fmt(r.get("created_at"))
     return jsonify({"ok": True, "messages": rows})
