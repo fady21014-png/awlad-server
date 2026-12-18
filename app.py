@@ -602,18 +602,20 @@ def api_admin_threads():
         return jsonify({"ok": False, "error": "unauthorized"}), 401
     conn = db()
     rows = conn.all("""
-        SELECT t.member_id AS member_id, COALESCE(m.name, '') AS name, MAX(t.id) AS last_id
-        FROM thread t LEFT JOIN members m ON m.id = t.member_id
-        GROUP BY t.member_id, m.name
-        ORDER BY last_id DESC LIMIT 100
+        SELECT m.id AS member_id, COALESCE(m.name, '') AS name, m.phone AS phone,
+               (SELECT MAX(t.id) FROM thread t WHERE t.member_id = m.id) AS last_id
+        FROM members m
+        ORDER BY COALESCE((SELECT MAX(t.id) FROM thread t WHERE t.member_id = m.id), 0) DESC, m.name ASC
+        LIMIT 300
     """)
     out = []
     for r in rows:
-        last = conn.one("SELECT body, created_at FROM thread WHERE id=?", (r["last_id"],)) or {}
+        last = conn.one("SELECT body, created_at FROM thread WHERE id=?", (r["last_id"],)) or {} if r.get("last_id") else {}
         unread = conn.one("SELECT COUNT(*) AS c FROM thread WHERE member_id=? AND sender='member' AND read_by_admin=0", (r["member_id"],)) or {}
         out.append({
             "member_id": r["member_id"],
             "name": r["name"] or ("عضو " + str(r["member_id"])),
+            "phone": r.get("phone") or "",
             "last": (last.get("body") or "")[:80],
             "created_at": fmt(last.get("created_at")),
             "unread": unread.get("c", 0),
