@@ -795,10 +795,558 @@ def index():
     return redirect("/admin")
 
 
-if __name__ == "__main__":
+# =====================================================================
+#  باقات النت  —  إضافة تانية على نفس السيرفر
+#  كل الجداول بادئتها net_  وكل المسارات تحت /api/net
+#  مفيش أي تعديل على مسارات أو جداول تطبيق الكنيسة.
+# =====================================================================
+
+NET_PBKDF2_ROUNDS = 120000
+NET_MAX_TOPUP = 100000
+NET_MIN_PASSWORD = 6
+
+# الكتالوج الافتراضي (فودافون RED MEMBER — التفعيل برقم الموبايل بس)
+# (الاسم، الوصف، السعر بالجنيه، المدة، العلامة)
+NET_DEFAULT_PACKAGES = [
+    ("باقة 30 جيجا + 4000 دقيقة لكل الشبكات", "", 450, "شهر", "جديدة"),
+    ("باقة 40 جيجا", "4000 دقيقة لكل الشبكات", 530, "شهر", ""),
+    ("باقة 50 جيجا", "5000 دقيقة لكل الشبكات", 580, "شهر", ""),
+    ("باقة 60 جيجا", "6000 دقيقة لكل الشبكات", 630, "شهر", ""),
+    ("باقة 70 جيجا", "7000 دقيقة لكل الشبكات", 680, "شهر", ""),
+    ("باقة 85 جيجا", "8500 دقيقة لكل الشبكات", 730, "شهر", ""),
+    ("باقة نت مفتوح طول الشهر (تشغيل نقطة اتصال)", "", 2000, "شهر", "نت مفتوح"),
+]
+
+
+def init_net_db():
+    """بينشئ جداول تطبيق باقات النت لو مش موجودة (SQLite أو Postgres)."""
+    conn = connect()
+    pk = "SERIAL PRIMARY KEY" if conn.is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    conn.run("""
+        CREATE TABLE IF NOT EXISTS net_users (
+            id %s,
+            name TEXT DEFAULT '',
+            phone TEXT DEFAULT '',
+            password_hash TEXT DEFAULT '',
+            balance INTEGER DEFAULT 0,
+            status TEXT DEFAULT 'active',
+            token TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """ % pk)
+    conn.run("""
+        CREATE TABLE IF NOT EXISTS net_packages (
+            id %s,
+            name TEXT DEFAULT '',
+            description TEXT DEFAULT '',
+            price INTEGER DEFAULT 0,
+            duration TEXT DEFAULT 'شهر',
+            tag TEXT DEFAULT '',
+            active INTEGER DEFAULT 1,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """ % pk)
+    conn.run("""
+        CREATE TABLE IF NOT EXISTS net_topups (
+            id %s,
+            user_id INTEGER,
+            amount INTEGER DEFAULT 0,
+            note TEXT DEFAULT '',
+            photo TEXT DEFAULT '',
+            status TEXT DEFAULT 'pending',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            decided_at TIMESTAMP
+        )
+    """ % pk)
+    conn.run("""
+        CREATE TABLE IF NOT EXISTS net_orders (
+            id %s,
+            user_id INTEGER,
+            package_id INTEGER,
+            price INTEGER DEFAULT 0,
+            status TEXT DEFAULT 'pending',
+            activation_date TEXT DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            decided_at TIMESTAMP
+        )
+    """ % pk)
+    # ترقية بسيطة لو الجدول موجود من نسخة قديمة
+    try:
+        if conn.is_pg:
+            pcols = [r["column_name"] for r in conn.all(
+                "SELECT column_name FROM information_schema.columns WHERE table_name='net_packages'")]
+        else:
+            pcols = [r["name"] for r in conn.all("PRAGMA table_info(net_packages)")]
+        if "tag" not in pcols:
+            conn.run("ALTER TABLE net_packages ADD COLUMN tag TEXT DEFAULT ''")
+            conn.commit()
+    except Exception:
+        try:
+            conn.conn.rollback()
+        except Exception:
+            pass
+    conn.commit()
+    # فهارس بتساعد الاستعلامات وبتمنع تكرار الرقم
+    for stmt in (
+        "CREATE UNIQUE INDEX IF NOT EXISTS net_users_phone_idx ON net_users (phone)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS net_users_token_idx ON net_users (token)",
+        "CREATE INDEX IF NOT EXISTS net_topups_user_idx ON net_topups (user_id)",
+        "CREATE INDEX IF NOT EXISTS net_orders_user_idx ON net_orders (user_id)",
+    ):
+        try:
+            conn.run(stmt)
+            conn.commit()
+        except Exception:
+            try:
+                conn.conn.rollback()
+            except Exception:
+                pass
+    # الكتالوج الافتراضي — بيتحط مرة واحدة بس لو مفيش باقات
+    try:
+        row = conn.one("SELECT COUNT(*) AS c FROM net_packages")
+        if int((row or {}).get("c") or 0) == 0:
+            for name, desc, price, duration, tag in NET_DEFAULT_PACKAGES:
+                conn.insert("net_packages", {"name": name, "description": desc, "price": price,
+                                             "duration": duration, "tag": tag, "active": 1})
+            conn.commit()
+    except Exception:
+        try:
+            conn.conn.rollback()
+        except Exception:
+            pass
+    conn.close()
+
+
+init_net_db()
+
+
+# ------------------------------------------------------------ helpers
+def net_json():
+    return request.get_json(silent=True) or {}
+
+
+def net_clean_phone(raw):
+    """بيرجع الرقم بأرقام بس (وبلاصقة + لو كانت مكتوبة)."""
+    s = str(raw or "").strip()
+    plus = s.startswith("+")
+    digits = "".join(ch for ch in s if ch.isdigit())
+    if not digits:
+        return ""
+    return ("+" + digits) if plus else digits
+
+
+def net_phone_ok(phone):
+    digits = phone[1:] if phone.startswith("+") else phone
+    return 8 <= len(digits) <= 15
+
+
+def net_int(value):
+    """عدد صحيح أو None — بيرفض الكسور والنصوص الغريبة (الفلوس دايمًا integer)."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value == int(value) else None
+    s = str(value).strip()
+    if not s:
+        return None
+    try:
+        return int(s)
+    except (TypeError, ValueError):
+        return None
+
+
+def net_hash_password(password):
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"),
+                             NET_PBKDF2_ROUNDS)
+    return "pbkdf2_sha256$%d$%s$%s" % (NET_PBKDF2_ROUNDS, salt, dk.hex())
+
+
+def net_check_password(password, stored):
+    try:
+        algo, rounds, salt, hexhash = str(stored or "").split("$", 3)
+        if algo != "pbkdf2_sha256":
+            return False
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"),
+                                 int(rounds))
+        return hmac.compare_digest(dk.hex(), hexhash)
+    except Exception:
+        return False
+
+
+def net_token_value():
+    """التوكن بييجي في هيدر X-Net-Token، وأيضًا X-Member-Token (نفس الهيدر المسموح في CORS)."""
+    tok = (request.headers.get("X-Net-Token") or request.headers.get("X-Member-Token") or "").strip()
+    if not tok:
+        tok = str(net_json().get("token") or request.args.get("token") or "").strip()
+    return tok
+
+
+def net_user():
+    tok = net_token_value()
+    if not tok:
+        return None
+    return db().one("SELECT * FROM net_users WHERE token=?", (tok,))
+
+
+def net_active_user():
+    u = net_user()
+    if u is None:
+        return None
+    if (u.get("status") or "active") != "active":
+        return None
+    return u
+
+
+def net_unauthorized():
+    return jsonify({"ok": False, "error": "unauthorized"}), 401
+
+
+def net_user_public(u):
+    return {
+        "id": u["id"],
+        "name": u.get("name") or "",
+        "phone": u.get("phone") or "",
+        "balance": int(u.get("balance") or 0),
+        "status": u.get("status") or "active",
+        "created_at": fmt(u.get("created_at")),
+    }
+
+
+def net_pkg_public(p):
+    return {
+        "id": p["id"],
+        "name": p.get("name") or "",
+        "description": p.get("description") or "",
+        "price": int(p.get("price") or 0),
+        "duration": str(p.get("duration") or "شهر"),
+        "tag": p.get("tag") or "",
+        "active": 1 if int(p.get("active") or 0) else 0,
+    }
+
+
+def net_self_approval_blocked(owner_id):
+    """مستخدم عنده توكن مايقدرش يوافق على طلبه هو، حتى لو معاه باسورد الأدمن."""
+    u = net_user()
+    if u is None:
+        return False
+    try:
+        return int(u["id"]) == int(owner_id)
+    except (TypeError, ValueError):
+        return False
+
+
+def net_rollback(conn):
+    try:
+        conn.conn.rollback()
+    except Exception:
+        pass
+
+
+def net_pkg_from_body(data, partial=False):
+    """بيقرأ بيانات الباقة من الطلب ويرجع (values, error)."""
+    values = {}
+    if not partial or "name" in data:
+        name = (data.get("name") or "").strip()[:80]
+        if not name:
+            return None, "اسم الباقة مطلوب"
+        values["name"] = name
+    if not partial or "description" in data:
+        values["description"] = (data.get("description") or "").strip()[:300]
+    if not partial or "price" in data:
+        price = net_int(data.get("price"))
+        if price is None or price <= 0 or price > 1000000:
+            return None, "السعر لازم يكون رقم صحيح أكبر من صفر"
+        values["price"] = price
+    if not partial or "duration" in data:
+        duration = str(data.get("duration") or "شهر").strip()[:30]
+        if not duration:
+            duration = "شهر"
+        values["duration"] = duration
+    if not partial or "tag" in data:
+        values["tag"] = (data.get("tag") or "").strip()[:20]
+    if "active" in data:
+        values["active"] = 1 if net_int(data.get("active")) else 0
+    elif not partial:
+        values["active"] = 1
+    if not values:
+        return None, "مفيش بيانات للتحديث"
+    return values, None
+
+
+# ------------------------------------------------------------ user API
+@app.post("/api/net/register")
+def net_register():
+    data = net_json()
+    name = (data.get("name") or "").strip()[:80]
+    phone = net_clean_phone(data.get("phone"))
+    password = str(data.get("password") or "")
+
+    if not name:
+        return jsonify({"ok": False, "error": "الاسم مطلوب"}), 400
+    if not net_phone_ok(phone):
+        return jsonify({"ok": False, "error": "رقم الموبايل مش صحيح"}), 400
+    if len(password) < NET_MIN_PASSWORD:
+        return jsonify({"ok": False, "error": "كلمة السر 6 حروف على الأقل"}), 400
+
+    conn = db()
+    if conn.one("SELECT id FROM net_users WHERE phone=?", (phone,)):
+        return jsonify({"ok": False, "error": "الرقم ده مسجل قبل كده، جرّب تدخل"}), 409
+
+    token = secrets.token_urlsafe(24)
+    try:
+        user_id = conn.insert("net_users", {
+            "name": name,
+            "phone": phone,
+            "password_hash": net_hash_password(password),
+            "balance": 0,
+            "status": "active",
+            "token": token,
+        })
+        conn.commit()
+    except Exception:
+        net_rollback(conn)
+        return jsonify({"ok": False, "error": "الرقم ده مسجل قبل كده، جرّب تدخل"}), 409
+
+    user = conn.one("SELECT * FROM net_users WHERE id=?", (user_id,))
+    return jsonify({"ok": True, "token": token, "user": net_user_public(user)})
+
+
+@app.post("/api/net/login")
+def net_login():
+    data = net_json()
+    phone = net_clean_phone(data.get("phone"))
+    password = str(data.get("password") or "")
+    if not phone or not password:
+        return jsonify({"ok": False, "error": "اكتب الرقم وكلمة السر"}), 400
+
+    conn = db()
+    user = conn.one("SELECT * FROM net_users WHERE phone=?", (phone,))
+    if user is None or not net_check_password(password, user.get("password_hash")):
+        return jsonify({"ok": False, "error": "الرقم أو كلمة السر غلط"}), 401
+    if (user.get("status") or "active") != "active":
+        return jsonify({"ok": False, "error": "الحساب موقوف، كلم الإدارة"}), 403
+
+    token = user.get("token") or secrets.token_urlsafe(24)
+    if token != user.get("token"):
+        conn.run("UPDATE net_users SET token=? WHERE id=?", (token, user["id"]))
+        conn.commit()
+    return jsonify({"ok": True, "token": token, "user": net_user_public(user)})
+
+
+@app.get("/api/net/me")
+def net_me():
+    user = net_user()
+    if user is None:
+        return net_unauthorized()
+    return jsonify({"ok": True, "user": net_user_public(user)})
+
+
+@app.get("/api/net/packages")
+def net_packages_list():
+    rows = db().all("SELECT * FROM net_packages WHERE active=1 ORDER BY price ASC, id ASC")
+    return jsonify({"ok": True, "packages": [net_pkg_public(p) for p in rows]})
+
+
+@app.post("/api/net/topup")
+def net_topup_create():
+    user = net_active_user()
+    if user is None:
+        return net_unauthorized()
+
+    data = net_json()
+    amount = net_int(data.get("amount"))
+    if amount is None or amount <= 0:
+        return jsonify({"ok": False, "error": "اكتب مبلغ صحيح بالجنيه"}), 400
+    if amount > NET_MAX_TOPUP:
+        return jsonify({"ok": False, "error": "المبلغ كبير أوي، كلم الإدارة"}), 400
+
+    note = (data.get("note") or "").strip()[:300]
+    photo = clean_photo(data.get("photo"))
+
+    conn = db()
+    topup_id = conn.insert("net_topups", {
+        "user_id": user["id"],
+        "amount": amount,
+        "note": note,
+        "photo": photo,
+        "status": "pending",
+    })
+    conn.commit()
+    return jsonify({"ok": True, "topup": {"id": topup_id, "amount": amount, "note": note,
+                                          "status": "pending", "has_photo": 1 if photo else 0}})
+
+
+@app.get("/api/net/topups")
+def net_topups_mine():
+    user = net_user()
+    if user is None:
+        return net_unauthorized()
+    rows = db().all(
+        "SELECT id, user_id, amount, note, status, created_at, decided_at,"
+        " CASE WHEN photo IS NULL OR photo='' THEN 0 ELSE 1 END AS has_photo"
+        " FROM net_topups WHERE user_id=? ORDER BY id DESC LIMIT 100", (user["id"],))
+    for r in rows:
+        r["amount"] = int(r.get("amount") or 0)
+        r["created_at"] = fmt(r.get("created_at"))
+        r["decided_at"] = fmt(r.get("decided_at"))
+    return jsonify({"ok": True, "topups": rows})
+
+
+@app.post("/api/net/order")
+def net_order_create():
+    user = net_active_user()
+    if user is None:
+        return net_unauthorized()
+
+    data = net_json()
+    package_id = net_int(data.get("package_id"))
+    if package_id is None:
+        return jsonify({"ok": False, "error": "اختار باقة الأول"}), 400
+
+    conn = db()
+    pkg = conn.one("SELECT * FROM net_packages WHERE id=? AND active=1", (package_id,))
+    if pkg is None:
+        return jsonify({"ok": False, "error": "الباقة دي مش متاحة دلوقتي"}), 404
+
+    pending = conn.one(
+        "SELECT id FROM net_orders WHERE user_id=? AND package_id=? AND status='pending'",
+        (user["id"], package_id))
+    if pending:
+        return jsonify({"ok": False, "error": "عندك طلب على الباقة دي مستني الموافقة"}), 409
+
+    order_id = conn.insert("net_orders", {
+        "user_id": user["id"],
+        "package_id": pkg["id"],
+        "price": int(pkg.get("price") or 0),
+        "status": "pending",
+        "activation_date": "",
+    })
+    conn.commit()
+    return jsonify({"ok": True, "order": {"id": order_id, "package_id": pkg["id"],
+                                          "package_name": pkg.get("name") or "",
+                                          "price": int(pkg.get("price") or 0),
+                                          "status": "pending"}})
+
+
+@app.get("/api/net/orders")
+def net_orders_mine():
+    user = net_user()
+    if user is None:
+        return net_unauthorized()
+    rows = db().all(
+        "SELECT o.id, o.user_id, o.package_id, o.price, o.status, o.activation_date,"
+        " o.created_at, o.decided_at, p.name AS package_name, p.duration AS duration"
+        " FROM net_orders o LEFT JOIN net_packages p ON p.id=o.package_id"
+        " WHERE o.user_id=? ORDER BY o.id DESC LIMIT 100", (user["id"],))
+    for r in rows:
+        r["price"] = int(r.get("price") or 0)
+        r["duration"] = str(r.get("duration") or "")
+        r["created_at"] = fmt(r.get("created_at"))
+        r["decided_at"] = fmt(r.get("decided_at"))
+        if not r.get("package_name"):
+            r["package_name"] = "باقة محذوفة"
+    return jsonify({"ok": True, "orders": rows})
+
+
+@app.get("/api/net/topup-photo/<int:topup_id>")
+def net_topup_photo(topup_id):
+    row = db().one("SELECT user_id, photo FROM net_topups WHERE id=?", (topup_id,))
+    if row is None or not row.get("photo"):
+        return "", 404
+    if not admin_pass_ok():
+        user = net_user()
+        if user is None or int(user["id"]) != int(row["user_id"]):
+            return "", 401
+    header, b64 = row["photo"].split(",", 1)
+    mime = header.split(";")[0].replace("data:", "") or "image/jpeg"
+    return send_file(io.BytesIO(base64.b64decode(b64)), mimetype=mime)
+
+
+# ------------------------------------------------------------ admin API
+@app.post("/api/net/admin/login")
+def net_admin_login():
+    given = (net_json().get("password") or "").strip()
     if not ADMIN_PASSWORD:
-        print("⚠️  مفيش ADMIN_PASSWORD — اللوحة مش هتفتح.")
-    port = int(os.environ.get("PORT", 8000))
-    print("السيرفر شغال على http://localhost:%d  (قاعدة البيانات: %s)"
-          % (port, "Postgres" if USE_PG else "SQLite"))
-    app.run(host="0.0.0.0", port=port, debug=False)
+        return jsonify({"ok": False, "error": "مفيش باسورد متسجل على السيرفر"}), 500
+    if not hmac.compare_digest(given, ADMIN_PASSWORD):
+        return jsonify({"ok": False, "error": "الباسورد غلط"}), 401
+    return jsonify({"ok": True})
+
+
+@app.get("/api/net/admin/users")
+def net_admin_users():
+    if not admin_pass_ok():
+        return net_unauthorized()
+    rows = db().all("SELECT id, name, phone, balance, status, created_at FROM net_users"
+                    " ORDER BY id DESC LIMIT 500")
+    out = []
+    for r in rows:
+        out.append({"id": r["id"], "name": r.get("name") or "", "phone": r.get("phone") or "",
+                    "balance": int(r.get("balance") or 0),
+                    "status": r.get("status") or "active",
+                    "created_at": fmt(r.get("created_at"))})
+    return jsonify({"ok": True, "users": out, "total": len(out)})
+
+
+@app.get("/api/net/admin/topups")
+def net_admin_topups():
+    if not admin_pass_ok():
+        return net_unauthorized()
+    status = (request.args.get("status") or "").strip()
+    sql = ("SELECT t.id, t.user_id, t.amount, t.note, t.status, t.created_at, t.decided_at,"
+           " CASE WHEN t.photo IS NULL OR t.photo='' THEN 0 ELSE 1 END AS has_photo,"
+           " u.name AS user_name, u.phone AS user_phone, u.balance AS user_balance"
+           " FROM net_topups t LEFT JOIN net_users u ON u.id=t.user_id")
+    params = ()
+    if status in ("pending", "approved", "rejected"):
+        sql += " WHERE t.status=?"
+        params = (status,)
+    sql += " ORDER BY CASE WHEN t.status='pending' THEN 0 ELSE 1 END, t.id DESC LIMIT 300"
+    rows = db().all(sql, params)
+    for r in rows:
+        r["amount"] = int(r.get("amount") or 0)
+        r["user_balance"] = int(r.get("user_balance") or 0)
+        r["created_at"] = fmt(r.get("created_at"))
+        r["decided_at"] = fmt(r.get("decided_at"))
+    return jsonify({"ok": True, "topups": rows})
+
+
+@app.post("/api/net/admin/topup/<int:topup_id>/approve")
+def net_admin_topup_approve(topup_id):
+    if not admin_pass_ok():
+        return net_unauthorized()
+
+    conn = db()
+    row = conn.one("SELECT id, user_id, amount, status FROM net_topups WHERE id=?", (topup_id,))
+    if row is None:
+        return jsonify({"ok": False, "error": "الطلب مش موجود"}), 404
+    if net_self_approval_blocked(row["user_id"]):
+        return jsonify({"ok": False, "error": "مينفعش توافق على طلبك بنفسك"}), 403
+    if (row.get("status") or "") != "pending":
+        return jsonify({"ok": False, "error": "الطلب ده اتنفذ قبل كده"}), 409
+
+    amount = int(row.get("amount") or 0)
+    if amount <= 0:
+        return jsonify({"ok": False, "error": "مبلغ الطلب غير صحيح"}), 409
+
+    # 1) نقفل الطلب بشرط إنه لسه pending — ده اللي بيمنع التطبيق المزدوج
+    cur = conn.run("UPDATE net_topups SET status='approved', decided_at=CURRENT_TIMESTAMP"
+                   " WHERE id=? AND status='pending'", (topup_id,))
+    if cur.rowcount != 1:
+        net_rollback(conn)
+        return jsonify({"ok": False, "error": "الطلب ده اتنفذ قبل كده"}), 409
+
+    # 2) نضيف الرصيد في نفس المعاملة
+    conn.run("UPDATE net_users SET balance = balance + ? WHERE id=?", (amount, row["user_id"]))
+    try:
+        conn.commit()
+    except Exception:
+        net_rollback(conn)
+        return jsonify({"ok": False, "error": "حصل خطأ، جرب تاني"}), 500
+
+    user = conn.one("SELECT balance FROM net_users WHERE id=?", (row["user_id"],))
+    return jsonify({"ok": True, "topup_id": topup_id, "amount": amount,
+                    "balance": int((user or {}).get("balance") or 
