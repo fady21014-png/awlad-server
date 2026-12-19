@@ -268,6 +268,80 @@ def fmt(value):
 
 
 # ------------------------------------------------------------------ API
+DOWNLOAD_HTML = """
+<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>أولاد الكنيسة — تحميل التطبيق</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,"Segoe UI",Tahoma,Arial,sans-serif;background:#0f1115;color:#e8eaed;
+     display:flex;justify-content:center;padding:26px 16px 40px}
+.wrap{width:100%;max-width:430px}
+.hd{text-align:center;margin-bottom:22px}
+.hd .ic{width:74px;height:74px;border-radius:22px;background:linear-gradient(145deg,#4f8cff,#2f6ae0);
+        display:flex;align-items:center;justify-content:center;font-size:34px;margin:0 auto 12px}
+h1{font-size:21px;margin:0 0 6px}
+.sub{color:#9aa3b2;font-size:13px;line-height:1.7}
+.btn{display:block;width:100%;text-align:center;padding:17px;border-radius:15px;
+     background:#4f8cff;color:#fff;font-size:17px;font-weight:600;text-decoration:none;margin:20px 0 8px}
+.btn:active{background:#3f78e0}
+.small{text-align:center;color:#9aa3b2;font-size:12px}
+.card{background:#171a21;border:1px solid #252a34;border-radius:16px;padding:16px;margin-top:16px}
+.card h2{font-size:15px;margin:0 0 12px}
+.step{display:flex;gap:11px;margin-bottom:13px;font-size:13.5px;line-height:1.6;color:#d7dbe2}
+.num{flex:0 0 24px;width:24px;height:24px;border-radius:50%;background:rgba(79,140,255,.16);
+     color:#4f8cff;font-size:12.5px;display:flex;align-items:center;justify-content:center;font-weight:700}
+.warn{background:rgba(245,165,36,.1);border:1px solid rgba(245,165,36,.3);border-radius:12px;
+      padding:11px 13px;font-size:12.5px;line-height:1.7;color:#f5c06a;margin-top:14px}
+.qr{text-align:center;margin-top:18px}
+.qr img{background:#fff;padding:10px;border-radius:14px;width:170px;height:170px}
+.qr div{color:#9aa3b2;font-size:12px;margin-top:8px;word-break:break-all}
+.ft{text-align:center;color:#5d6470;font-size:11.5px;margin-top:22px}
+</style></head><body><div class="wrap">
+<div class="hd">
+  <div class="ic">⛪</div>
+  <h1>أولاد الكنيسة</h1>
+  <div class="sub">تطبيق سجل الكروت والرسائل<br>نزّله مرة واحدة وخلاص</div>
+</div>
+<a class="btn" href="/download/apk">حمّل التطبيق</a>
+<div class="small">الحجم حوالي ٣٠٠ كيلو — ثواني وينزل</div>
+
+<div class="card">
+  <h2>خطوات التثبيت</h2>
+  <div class="step"><span class="num">١</span><span>دوس «حمّل التطبيق» فوق، واستنى التحميل يخلص.</span></div>
+  <div class="step"><span class="num">٢</span><span>افتح الملف من شريط التحميلات أو من مجلد Downloads.</span></div>
+  <div class="step"><span class="num">٣</span><span>لو ظهرلك «التثبيت محظور»، دوس «الإعدادات» ← «السماح من هذا المصدر» ← ارجع ودوس تثبيت.</span></div>
+  <div class="step"><span class="num">٤</span><span>افتح التطبيق، اختار «أنا عضو»، واملأ بياناتك مرة واحدة.</span></div>
+  <div class="warn">أندرويد ممكن يحذّرك إن التطبيق مش من متجر جوجل. ده طبيعي لأي تطبيق خاص، والتحذير مش معناه إن فيه مشكلة — دوس «تثبيت مع ذلك».</div>
+</div>
+
+<div class="qr">
+  <img src="https://api.qrserver.com/v1/create-qr-code/?size=340x340&margin=0&data={{URL}}" alt="QR">
+  <div>{{URL}}</div>
+</div>
+<div class="ft">أولاد الكنيسة</div>
+</div></body></html>
+"""
+
+
+@app.get("/download")
+def download_page():
+    base = request.host_url.rstrip("/")
+    return render_template_string(DOWNLOAD_HTML.replace("{{URL}}", base + "/download"))
+
+
+@app.get("/download/apk")
+def download_apk():
+    import os
+    here = os.path.dirname(os.path.abspath(__file__))
+    for name in ("awlad-alkanisa.apk", "awlad.apk"):
+        path = os.path.join(here, name)
+        if os.path.exists(path):
+            return send_file(path, mimetype="application/vnd.android.package-archive",
+                             as_attachment=True, download_name="awlad-alkanisa.apk")
+    return ("ملف التطبيق لسه ما اترفعش على السيرفر. ارفع awlad-alkanisa.apk جنب app.py.", 404)
+
+
 @app.get("/health")
 def health():
     return jsonify({"ok": True, "app": "awlad-alkanisa", "db": "postgres" if USE_PG else "sqlite"})
