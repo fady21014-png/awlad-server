@@ -146,6 +146,8 @@ def init_db():
             id %s,
             title TEXT DEFAULT '',
             body TEXT DEFAULT '',
+            audience_type TEXT DEFAULT 'all',
+            audience_value TEXT DEFAULT '',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """ % pk)
@@ -166,6 +168,12 @@ def init_db():
             cols = [r["name"] for r in conn.all("PRAGMA table_info(messages)")]
         if "photo" not in cols:
             conn.run("ALTER TABLE messages ADD COLUMN photo TEXT DEFAULT ''")
+            conn.commit()
+        if "audience_type" not in cols:
+            conn.run("ALTER TABLE messages ADD COLUMN audience_type TEXT DEFAULT 'all'")
+            conn.commit()
+        if "audience_value" not in cols:
+            conn.run("ALTER TABLE messages ADD COLUMN audience_value TEXT DEFAULT ''")
             conn.commit()
     except Exception:
         pass
@@ -297,15 +305,27 @@ def api_register():
 
 @app.get("/api/messages")
 def api_messages():
-    if member_from_token() is None:
+    member = member_from_token()
+    if member is None:
         return jsonify({"ok": False, "error": "unauthorized"}), 401
     try:
         since_id = int(request.args.get("since", "0"))
     except ValueError:
         since_id = 0
+    clauses = ["audience_type='all' OR audience_type IS NULL"]
+    params = []
+    if (member.get("church") or "").strip():
+        clauses.append("(audience_type='church' AND audience_value=?)")
+        params.append(member["church"].strip())
+    if (member.get("governorate") or "").strip():
+        clauses.append("(audience_type='governorate' AND audience_value=?)")
+        params.append(member["governorate"].strip())
+    clauses.append("(audience_type='members' AND (',' || COALESCE(audience_value,'') || ',') LIKE ?)")
+    params.append("%," + str(member["id"]) + ",%")
+    where = "(id>?) AND (" + " OR ".join(clauses) + ")"
     rows = db().all(
-        "SELECT id,title,body,created_at, CASE WHEN photo IS NULL OR photo='' THEN 0 ELSE 1 END AS has_photo FROM messages WHERE id>? ORDER BY id DESC LIMIT 100",
-        (since_id,),
+        "SELECT id,title,body,created_at, CASE WHEN photo IS NULL OR photo='' THEN 0 ELSE 1 END AS has_photo FROM messages WHERE " + where + " ORDER BY id DESC LIMIT 100",
+        tuple([since_id] + params),
     )
     for r in rows:
         r["created_at"] = fmt(r["created_at"])
@@ -584,8 +604,17 @@ def api_admin_broadcast():
     body = (data.get("body") or "").strip()
     if not (title or body):
         return jsonify({"ok": False, "error": "اكتب عنوان أو رسالة"}), 400
+    atype = (data.get("audience_type") or "all").strip()
+    if atype not in ("all", "church", "governorate", "members"):
+        atype = "all"
+    avalue = (data.get("audience_value") or "").strip()
+    if atype == "all":
+        avalue = ""
+    if atype in ("church", "governorate", "members") and not avalue:
+        return jsonify({"ok": False, "error": "اختار المستلمين"}), 400
     conn = db()
-    conn.insert("messages", {"title": title, "body": body, "photo": clean_photo(data.get("photo"))})
+    conn.insert("messages", {"title": title, "body": body, "photo": clean_photo(data.get("photo")),
+                             "audience_type": atype, "audience_value": avalue})
     conn.commit()
     return jsonify({"ok": True})
 
