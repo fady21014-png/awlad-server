@@ -37,7 +37,7 @@ if not USE_PG:
 
 app = Flask(__name__)
 
-FIELDS = ["name", "phone", "whatsapp", "birth_date", "company", "job", "address",
+FIELDS = ["name", "phone", "whatsapp", "birth_date", "member_code", "company", "job", "address",
           "governorate", "city", "village", "church",
           "confession_father", "confession_father_phone", "notes"]
 
@@ -125,6 +125,7 @@ def init_db():
             phone TEXT DEFAULT '',
             whatsapp TEXT DEFAULT '',
             birth_date TEXT DEFAULT '',
+            member_code TEXT DEFAULT '',
             auth_v2 INTEGER DEFAULT 0,
             company TEXT DEFAULT '',
             job TEXT DEFAULT '',
@@ -191,6 +192,9 @@ def init_db():
             conn.commit()
         if "auth_v2" not in mcols:
             conn.run("ALTER TABLE members ADD COLUMN auth_v2 INTEGER DEFAULT 0")
+            conn.commit()
+        if "member_code" not in mcols:
+            conn.run("ALTER TABLE members ADD COLUMN member_code TEXT DEFAULT ''")
             conn.commit()
     except Exception:
         pass
@@ -522,7 +526,7 @@ def admin_export():
     cols = FIELDS + ["created_at"]
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["الاسم", "الهاتف", "واتساب", "تاريخ الميلاد", "الشركة", "الوظيفة", "محل الإقامة",
+    w.writerow(["الاسم", "الهاتف", "واتساب", "تاريخ الميلاد", "الكود", "الشركة", "الوظيفة", "محل الإقامة",
                 "المحافظة", "المدينة", "القرية", "الكنيسة", "أب الاعتراف",
                 "هاتف أب الاعتراف", "ملاحظات", "تاريخ التسجيل"])
     for r in rows:
@@ -776,7 +780,7 @@ def api_admin_export():
     cols = FIELDS + ["created_at"]
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["الاسم", "الهاتف", "واتساب", "تاريخ الميلاد", "الشركة", "الوظيفة", "محل الإقامة",
+    w.writerow(["الاسم", "الهاتف", "واتساب", "تاريخ الميلاد", "الكود", "الشركة", "الوظيفة", "محل الإقامة",
                 "المحافظة", "المدينة", "القرية", "الكنيسة", "أب الاعتراف",
                 "هاتف أب الاعتراف", "ملاحظات", "تاريخ التسجيل"])
     for r in rows:
