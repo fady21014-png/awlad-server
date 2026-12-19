@@ -37,7 +37,7 @@ if not USE_PG:
 
 app = Flask(__name__)
 
-FIELDS = ["name", "phone", "whatsapp", "company", "job", "address",
+FIELDS = ["name", "phone", "whatsapp", "birth_date", "company", "job", "address",
           "governorate", "city", "village", "church",
           "confession_father", "confession_father_phone", "notes"]
 
@@ -124,6 +124,8 @@ def init_db():
             name TEXT DEFAULT '',
             phone TEXT DEFAULT '',
             whatsapp TEXT DEFAULT '',
+            birth_date TEXT DEFAULT '',
+            auth_v2 INTEGER DEFAULT 0,
             company TEXT DEFAULT '',
             job TEXT DEFAULT '',
             address TEXT DEFAULT '',
@@ -164,6 +166,19 @@ def init_db():
             cols = [r["name"] for r in conn.all("PRAGMA table_info(messages)")]
         if "photo" not in cols:
             conn.run("ALTER TABLE messages ADD COLUMN photo TEXT DEFAULT ''")
+            conn.commit()
+    except Exception:
+        pass
+    try:
+        if conn.is_pg:
+            mcols = [r["column_name"] for r in conn.all("SELECT column_name FROM information_schema.columns WHERE table_name='members'")]
+        else:
+            mcols = [r["name"] for r in conn.all("PRAGMA table_info(members)")]
+        if "birth_date" not in mcols:
+            conn.run("ALTER TABLE members ADD COLUMN birth_date TEXT DEFAULT ''")
+            conn.commit()
+        if "auth_v2" not in mcols:
+            conn.run("ALTER TABLE members ADD COLUMN auth_v2 INTEGER DEFAULT 0")
             conn.commit()
     except Exception:
         pass
@@ -257,17 +272,21 @@ def api_register():
     conn = db()
     row = conn.one("SELECT * FROM members WHERE device_id=?", (device_id,))
     if row:
+        if int(row["auth_v2"] or 0) == 1:
+            given = (request.headers.get("X-Member-Token") or data.get("token") or "").strip()
+            if not given or given != (row["token"] or ""):
+                return jsonify({"ok": False, "error": "unauthorized"}), 401
         sets = ",".join("%s=?" % f for f in FIELDS)
         params = [values[f] for f in FIELDS]
         if photo:
             sets += ",photo=?"
             params.append(photo)
-        conn.run("UPDATE members SET " + sets + ",updated_at=CURRENT_TIMESTAMP WHERE id=?",
+        conn.run("UPDATE members SET " + sets + ",auth_v2=1,updated_at=CURRENT_TIMESTAMP WHERE id=?",
                  params + [row["id"]])
         member_id, token = row["id"], row["token"]
     else:
         token = secrets.token_urlsafe(24)
-        payload = {"device_id": device_id, "token": token}
+        payload = {"device_id": device_id, "token": token, "auth_v2": 1}
         payload.update(values)
         payload["photo"] = photo
         member_id = conn.insert("members", payload)
@@ -479,7 +498,7 @@ def admin_export():
     cols = FIELDS + ["created_at"]
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["الاسم", "الهاتف", "واتساب", "الشركة", "الوظيفة", "محل الإقامة",
+    w.writerow(["الاسم", "الهاتف", "واتساب", "تاريخ الميلاد", "الشركة", "الوظيفة", "محل الإقامة",
                 "المحافظة", "المدينة", "القرية", "الكنيسة", "أب الاعتراف",
                 "هاتف أب الاعتراف", "ملاحظات", "تاريخ التسجيل"])
     for r in rows:
@@ -720,7 +739,7 @@ def api_admin_export():
     cols = FIELDS + ["created_at"]
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["الاسم", "الهاتف", "واتساب", "الشركة", "الوظيفة", "محل الإقامة",
+    w.writerow(["الاسم", "الهاتف", "واتساب", "تاريخ الميلاد", "الشركة", "الوظيفة", "محل الإقامة",
                 "المحافظة", "المدينة", "القرية", "الكنيسة", "أب الاعتراف",
                 "هاتف أب الاعتراف", "ملاحظات", "تاريخ التسجيل"])
     for r in rows:
