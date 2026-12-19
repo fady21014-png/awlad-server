@@ -148,6 +148,7 @@ def init_db():
             body TEXT DEFAULT '',
             audience_type TEXT DEFAULT 'all',
             audience_value TEXT DEFAULT '',
+            send_ts INTEGER DEFAULT 0,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """ % pk)
@@ -174,6 +175,9 @@ def init_db():
             conn.commit()
         if "audience_value" not in cols:
             conn.run("ALTER TABLE messages ADD COLUMN audience_value TEXT DEFAULT ''")
+            conn.commit()
+        if "send_ts" not in cols:
+            conn.run("ALTER TABLE messages ADD COLUMN send_ts INTEGER DEFAULT 0")
             conn.commit()
     except Exception:
         pass
@@ -322,10 +326,10 @@ def api_messages():
         params.append(member["governorate"].strip())
     clauses.append("(audience_type='members' AND (',' || COALESCE(audience_value,'') || ',') LIKE ?)")
     params.append("%," + str(member["id"]) + ",%")
-    where = "(id>?) AND (" + " OR ".join(clauses) + ")"
+    where = "(id>?) AND (send_ts IS NULL OR send_ts<=?) AND (" + " OR ".join(clauses) + ")"
     rows = db().all(
         "SELECT id,title,body,created_at, CASE WHEN photo IS NULL OR photo='' THEN 0 ELSE 1 END AS has_photo FROM messages WHERE " + where + " ORDER BY id DESC LIMIT 100",
-        tuple([since_id] + params),
+        tuple([since_id, int(time.time())] + params),
     )
     for r in rows:
         r["created_at"] = fmt(r["created_at"])
@@ -612,9 +616,13 @@ def api_admin_broadcast():
         avalue = ""
     if atype in ("church", "governorate", "members") and not avalue:
         return jsonify({"ok": False, "error": "اختار المستلمين"}), 400
+    try:
+        send_ts = int(data.get("send_ts") or 0)
+    except (TypeError, ValueError):
+        send_ts = 0
     conn = db()
     conn.insert("messages", {"title": title, "body": body, "photo": clean_photo(data.get("photo")),
-                             "audience_type": atype, "audience_value": avalue})
+                             "audience_type": atype, "audience_value": avalue, "send_ts": send_ts})
     conn.commit()
     return jsonify({"ok": True})
 
